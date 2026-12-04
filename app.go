@@ -82,6 +82,7 @@ type App struct {
 	scriptErrors           map[string][]ScriptErrorLog   // Map of response ID to list of script errors
 	scriptErrorsMutex      sync.RWMutex                  // Mutex for thread-safe access to scriptErrors
 	logRequestMatching     bool                          // Enable verbose request matching logs (--log-request-matching flag)
+	headless               bool                          // Running in headless mode (no Wails frontend)
 }
 
 // NewApp creates a new App application struct
@@ -203,8 +204,8 @@ func (a *App) startup(ctx context.Context) {
 
 		// Mark as dirty to encourage user to save migrated settings
 		// Don't set savedConfig - this keeps IsDirty() returning true
-		runtime.EventsEmit(ctx, "config:dirty", true)
-		runtime.EventsEmit(ctx, "config:migration-notice", "Server settings migrated from old server-config.yaml. Please save to preserve these settings.")
+		a.emit("config:dirty", true)
+		a.emit("config:migration-notice", "Server settings migrated from old server-config.yaml. Please save to preserve these settings.")
 
 		// Remove the old server-config.yaml after migration to prevent re-migration
 		oldConfigPath, err := config.GetLegacyConfigPath()
@@ -224,6 +225,10 @@ func (a *App) startup(ctx context.Context) {
 // This is non-blocking and thread-safe
 // All data is converted to map[string]interface{} to ensure proper Wails serialization
 func (a *App) SendEvent(source string, data interface{}) {
+	// In headless mode there is no frontend polling the queue, so skip entirely.
+	if a.headless {
+		return
+	}
 	// Convert all data to map[string]interface{} for Wails serialization
 	var eventData map[string]interface{}
 
@@ -308,9 +313,19 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 }
 
-// Emit implements the EventEmitter interface for Wails runtime events
+// Emit implements the EventEmitter interface for Wails runtime events.
+// In headless mode this is a no-op (no frontend is connected).
 func (a *App) Emit(eventName string, data interface{}) {
-	runtime.EventsEmit(a.ctx, eventName, data)
+	a.emit(eventName, data)
+}
+
+// emit is the internal helper used by all code paths that need to push an event
+// to the frontend.  In headless mode it silently drops the event.
+func (a *App) emit(eventName string, data ...interface{}) {
+	if a.headless || a.ctx == nil {
+		return
+	}
+	a.emit(eventName, data...)
 }
 
 // StartServer starts the HTTP mock server on the specified port
@@ -330,10 +345,10 @@ func (a *App) StartServer(port int) error {
 
 	// If port changed, emit events to mark dirty
 	if portChanged {
-		runtime.EventsEmit(a.ctx, "config:port-changed", map[string]int{
+		a.emit("config:port-changed", map[string]int{
 			"http": port,
 		})
-		runtime.EventsEmit(a.ctx, "config:dirty", true)
+		a.emit("config:dirty", true)
 	}
 
 	a.server = server.NewHTTPServer(a.config, a, a, a, a.containerHandler, a.devServerHandler, a.proxyHandler, a.logRequestMatching)
@@ -480,8 +495,8 @@ func (a *App) SetItems(items []models.ResponseItem) error {
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "items:updated", items)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("items:updated", items)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -531,7 +546,7 @@ func (a *App) AddGroup(name string) (models.ResponseGroup, error) {
 	}
 
 	// Mark config as dirty
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:dirty", true)
 
 	return group, nil
 }
@@ -552,7 +567,7 @@ func (a *App) UpdateResponse(response models.MethodResponse) error {
 	}
 
 	// Mark config as dirty
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -574,8 +589,8 @@ func (a *App) SetResponses(responses []models.MethodResponse) error {
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "responses:updated", responses)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("responses:updated", responses)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -612,8 +627,8 @@ func (a *App) UpdateResponseByID(response models.MethodResponse) error {
 	}
 
 	// Mark config as dirty
-	runtime.EventsEmit(a.ctx, "responses:updated", a.config.Responses)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("responses:updated", a.config.Responses)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -659,7 +674,7 @@ func (a *App) ReorderResponses(ids []string) error {
 	}
 
 	// Mark config as dirty
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -781,8 +796,8 @@ func (a *App) AddEndpoint(name string, pathPrefix string, translationMode string
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:dirty", true)
 
 	return endpoint, nil
 }
@@ -1025,8 +1040,8 @@ func (a *App) AddEndpointWithConfig(config map[string]interface{}) (models.Endpo
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:dirty", true)
 
 	return endpoint, nil
 }
@@ -1412,8 +1427,8 @@ func (a *App) UpdateEndpoint(endpoint models.Endpoint) error {
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -1462,8 +1477,8 @@ func (a *App) ReorderEndpoints(ids []string) error {
 	}
 
 	// Emit events
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -1490,8 +1505,8 @@ func (a *App) DeleteEndpoint(id string) error {
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -2290,7 +2305,7 @@ func (a *App) SetSelectedEndpointId(endpointId string) error {
 	log.Printf("[SetSelectedEndpointId] Updated memory, emitting events")
 
 	// Emit events to frontend
-	runtime.EventsEmit(a.ctx, "endpoint:selected", endpointId)
+	a.emit("endpoint:selected", endpointId)
 	// Note: Tab switching no longer marks config as dirty (deprecated behavior)
 
 	return nil
@@ -2307,8 +2322,8 @@ func (a *App) SaveCurrentConfig() error {
 	}
 
 	// Mark as clean after successful save
-	runtime.EventsEmit(a.ctx, "config:dirty", false)
-	runtime.EventsEmit(a.ctx, "config:path", a.currentConfigPath)
+	a.emit("config:dirty", false)
+	a.emit("config:path", a.currentConfigPath)
 
 	return nil
 }
@@ -2355,9 +2370,9 @@ func (a *App) SaveConfig() error {
 	a.configMutex.Unlock()
 
 	// Emit events
-	runtime.EventsEmit(a.ctx, "config:saved", path)
-	runtime.EventsEmit(a.ctx, "config:dirty", false)
-	runtime.EventsEmit(a.ctx, "config:path", path)
+	a.emit("config:saved", path)
+	a.emit("config:dirty", false)
+	a.emit("config:path", path)
 
 	a.AddRecentFile(path)
 	return nil
@@ -2524,12 +2539,12 @@ func (a *App) LoadConfig() (*models.AppConfig, error) {
 	}
 
 	// Emit events to frontend
-	runtime.EventsEmit(a.ctx, "responses:updated", a.config.Responses)
-	runtime.EventsEmit(a.ctx, "items:updated", a.config.Items)
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:loaded", a.config)
-	runtime.EventsEmit(a.ctx, "config:dirty", false)
-	runtime.EventsEmit(a.ctx, "config:path", path)
+	a.emit("responses:updated", a.config.Responses)
+	a.emit("items:updated", a.config.Items)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:loaded", a.config)
+	a.emit("config:dirty", false)
+	a.emit("config:path", path)
 
 	// Add to recent files
 	a.AddRecentFile(path)
@@ -2810,12 +2825,12 @@ func (a *App) LoadConfigFromPath(path string) (*models.AppConfig, error) {
 	}
 
 	// Emit events to frontend
-	runtime.EventsEmit(a.ctx, "responses:updated", a.config.Responses)
-	runtime.EventsEmit(a.ctx, "items:updated", a.config.Items)
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:loaded", a.config)
-	runtime.EventsEmit(a.ctx, "config:dirty", false)
-	runtime.EventsEmit(a.ctx, "config:path", path)
+	a.emit("responses:updated", a.config.Responses)
+	a.emit("items:updated", a.config.Items)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:loaded", a.config)
+	a.emit("config:dirty", false)
+	a.emit("config:path", path)
 
 	// Add to recent files
 	a.AddRecentFile(path)
@@ -2911,7 +2926,7 @@ func (a *App) importOpenAPISpecWithMode(appendMode bool) (*models.AppConfig, err
 	// Note: We don't emit endpoint:selected here because it would trigger refreshItems()
 	// which would re-fetch items using GetSelectedEndpointId() that reads from disk (old value).
 	// The items:updated event already provides the correct items directly.
-	runtime.EventsEmit(a.ctx, "items:updated", items)
+	a.emit("items:updated", items)
 
 	return a.config, nil
 }
@@ -2980,7 +2995,7 @@ func (a *App) ClearRequestLogs() {
 	// Also clear all dev server console buffers so the console is fresh too.
 	a.ClearAllDevServerLogs()
 
-	runtime.EventsEmit(a.ctx, "logs:cleared", nil)
+	a.emit("logs:cleared", nil)
 }
 
 // ClearRequestLogsForEndpoint removes logs for a specific endpoint from the LRU cache
@@ -3007,7 +3022,7 @@ func (a *App) ClearRequestLogsForEndpoint(endpointID string) {
 	// Also clear the dev server console buffer for this endpoint (if it is one).
 	a.ClearDevServerLogs(endpointID)
 
-	runtime.EventsEmit(a.ctx, "logs:cleared:endpoint", endpointID)
+	a.emit("logs:cleared:endpoint", endpointID)
 }
 
 // ClearInactiveRequestLogs clears all completed (non-active-WS/SSE) logs.
@@ -3026,7 +3041,7 @@ func (a *App) ClearInactiveRequestLogs() {
 	a.wsLastSummaryUpdate = make(map[string]time.Time)
 	a.requestLogQueueMutex.Unlock()
 
-	runtime.EventsEmit(a.ctx, "logs:cleared", nil)
+	a.emit("logs:cleared", nil)
 }
 
 // ClearInactiveRequestLogsForEndpoint clears completed logs for a specific endpoint.
@@ -3034,7 +3049,7 @@ func (a *App) ClearInactiveRequestLogsForEndpoint(endpointID string) {
 	if a.logStore != nil {
 		a.logStore.DeleteFullByEndpoint(endpointID)
 	}
-	runtime.EventsEmit(a.ctx, "logs:cleared:endpoint", endpointID)
+	a.emit("logs:cleared:endpoint", endpointID)
 }
 
 // ClearWSFrames clears all captured WebSocket frames for a specific connection,
@@ -3295,7 +3310,7 @@ func (a *App) RegenerateCA() error {
 	}
 
 	// Emit event to frontend
-	runtime.EventsEmit(a.ctx, "ca:regenerated", nil)
+	a.emit("ca:regenerated", nil)
 
 	return nil
 }
@@ -3749,12 +3764,12 @@ func (a *App) UpdateServerSettings(settings models.ServerSettings) error {
 		// Recreate synthetic overlay endpoints for the new domain configuration
 		a.ensureDomainTakeoverEndpoints()
 		// Notify frontend about endpoint changes
-		runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
+		a.emit("endpoints:updated", a.config.Endpoints)
 	}
 
 	// Emit config updated event
-	runtime.EventsEmit(a.ctx, "config:updated", a.config)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:updated", a.config)
+	a.emit("config:dirty", true)
 
 	return nil
 }
@@ -3907,7 +3922,7 @@ func (a *App) AddDomainToSOCKS5Takeover(domain string, enableOverlay bool) error
 	a.config.DomainTakeover.Domains = append(a.config.DomainTakeover.Domains, newDomain)
 
 	// Mark config as dirty (user can save manually if they want)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:dirty", true)
 
 	// Update server configuration if running
 	if a.server != nil {
@@ -3922,8 +3937,8 @@ func (a *App) AddDomainToSOCKS5Takeover(domain string, enableOverlay bool) error
 	// Notify frontend that endpoints and domain takeover have changed so the
 	// Server tab's "Intercepted Domains" list stays in sync without requiring
 	// an explicit refreshConfig() call from the component.
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:domain-takeover-updated", a.config.DomainTakeover)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:domain-takeover-updated", a.config.DomainTakeover)
 
 	return nil
 }
@@ -4032,8 +4047,8 @@ func (a *App) SetOverlayTimeouts(endpointID string, connectSecs int, totalSecs i
 	}
 
 	a.ensureDomainTakeoverEndpoints()
-	runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("endpoints:updated", a.config.Endpoints)
+	a.emit("config:dirty", true)
 	return nil
 }
 
@@ -4069,8 +4084,8 @@ func (a *App) SetProxyTimeouts(endpointID string, connectSecs int, totalSecs int
 			a.config.Endpoints[i].ProxyConfig.TimeoutSeconds = totalSecs
 
 			// Emit events
-			runtime.EventsEmit(a.ctx, "endpoints:updated", a.config.Endpoints)
-			runtime.EventsEmit(a.ctx, "config:dirty", true)
+			a.emit("endpoints:updated", a.config.Endpoints)
+			a.emit("config:dirty", true)
 			return nil
 		}
 	}
@@ -4455,7 +4470,7 @@ func (a *App) LogScriptError(responseID, path, method, errorMsg string) {
 		"timestamp":   errorLog.Timestamp.Format(time.RFC3339),
 	}
 	log.Printf("Emitting script:error event with data: %+v", eventData)
-	runtime.EventsEmit(a.ctx, "script:error", eventData)
+	a.emit("script:error", eventData)
 }
 
 // GetScriptErrors returns all script errors for a given response ID
@@ -4480,7 +4495,7 @@ func (a *App) ClearScriptErrors(responseID string) {
 	delete(a.scriptErrors, responseID)
 
 	// Emit event to frontend via Wails runtime (not polling queue)
-	runtime.EventsEmit(a.ctx, "script:error:cleared", map[string]interface{}{
+	a.emit("script:error:cleared", map[string]interface{}{
 		"response_id": responseID,
 	})
 }
@@ -4677,7 +4692,7 @@ func (a *App) MarkDirty() {
 	// savedConfig remains at last saved state
 
 	// Emit event to update UI
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:dirty", true)
 }
 
 // MarkClean updates savedConfig to current state
@@ -4690,7 +4705,7 @@ func (a *App) MarkClean() {
 	a.savedConfig = a.deepCopyConfig(a.config)
 
 	// Emit event to update UI
-	runtime.EventsEmit(a.ctx, "config:dirty", false)
+	a.emit("config:dirty", false)
 }
 
 // deepCopyConfig creates a deep copy of AppConfig
@@ -4825,7 +4840,7 @@ func (a *App) UpdateDNSOverrides(dnsOverrides *models.DNSOverrideConfig) error {
 	}
 
 	// Mark config as dirty
-	runtime.EventsEmit(a.ctx, "config:dirty", true)
+	a.emit("config:dirty", true)
 
 	log.Printf("[App] Updated DNS overrides with %d rules and %d upstream servers",
 		len(dnsOverrides.Overrides), len(dnsOverrides.UpstreamServers))

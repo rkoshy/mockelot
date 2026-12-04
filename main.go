@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v2"
@@ -43,6 +47,7 @@ var version = "dev"
 
 // Command-line flags
 var logRequestMatching = flag.Bool("log-request-matching", false, "Enable verbose logging for request matching (logs to mockelot-matching.log)")
+var headlessConfig = flag.String("headless", "", "Run in headless mode with the specified config file (no GUI)")
 
 //go:embed all:frontend/dist
 var assets embed.FS
@@ -112,6 +117,12 @@ func main() {
 		}
 	}()
 
+	// Headless mode: start the mock server without a GUI and block until signal.
+	if *headlessConfig != "" {
+		runHeadless(*headlessConfig)
+		return
+	}
+
 	// Recover from panics
 	defer func() {
 		if r := recover(); r != nil {
@@ -157,4 +168,66 @@ func main() {
 	}
 
 	log.Println("=== Mockelot shutdown complete ===")
+}
+
+// runHeadless starts the mock server (HTTP, HTTPS, SOCKS5) in headless mode using
+// the specified config file.  No Wails GUI is started.  Blocks until SIGINT or SIGTERM.
+func runHeadless(configPath string) {
+	// In headless mode, log to both the log file and stdout so the operator can
+	// see activity in their terminal (journal, Docker logs, etc.).
+	if logFile != nil {
+		log.SetOutput(io.MultiWriter(logFile, os.Stdout))
+	} else {
+		log.SetOutput(os.Stdout)
+	}
+
+	log.Printf("=== Mockelot %s — headless mode ===", version)
+	log.Printf("Config file: %s", configPath)
+
+	app := NewApp(*logRequestMatching)
+	app.headless = true
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// startup() initialises the log store, event polling infrastructure, etc.
+	// In headless mode a.emit() is a no-op, so the EventsEmit calls inside
+	// startup are harmless.
+	app.startup(ctx)
+
+	// Load the config file.  LoadConfigFromPath() handles YAML decoding, UUID
+	// assignment, system-endpoint injection, etc. — identical to the GUI path.
+	cfg, err := app.LoadConfigFromPath(configPath)
+	if err != nil {
+		log.Fatalf("[headless] Failed to load config %q: %v", configPath, err)
+	}
+	log.Printf("[headless] Config loaded: port=%d, endpoints=%d", cfg.Port, len(cfg.Endpoints))
+
+	// Start the HTTP (and HTTPS) mock server on the configured port.
+	if err := app.StartServer(cfg.Port); err != nil {
+		log.Fatalf("[headless] Failed to start server: %v", err)
+	}
+	log.Printf("[headless] Mock server running on :%d", cfg.Port)
+
+	// Start container endpoints with start_on_boot=true (best-effort; logged on error).
+	if err := app.StartContainers(); err != nil {
+		log.Printf("[headless] StartContainers: %v", err)
+	}
+
+	// Start dev-server endpoints with start_on_boot=true (best-effort).
+	if err := app.StartDevServers(); err != nil {
+		log.Printf("[headless] StartDevServers: %v", err)
+	}
+
+	// Block until SIGINT (Ctrl-C) or SIGTERM (systemd stop / kill).
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	received := <-sig
+	log.Printf("[headless] Received signal %s — shutting down", received)
+
+	if err := app.StopServer(); err != nil {
+		log.Printf("[headless] StopServer: %v", err)
+	}
+	app.shutdown(ctx)
+	log.Println("=== Mockelot headless shutdown complete ===")
 }
