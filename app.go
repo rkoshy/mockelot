@@ -325,7 +325,7 @@ func (a *App) emit(eventName string, data ...interface{}) {
 	if a.headless || a.ctx == nil {
 		return
 	}
-	a.emit(eventName, data...)
+	runtime.EventsEmit(a.ctx, eventName, data...)
 }
 
 // StartServer starts the HTTP mock server on the specified port

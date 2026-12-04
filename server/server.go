@@ -349,9 +349,15 @@ func (s *HTTPServer) Start() error {
 		s.responseHandler = responseHandler
 		responseHandler.WarmRegexCache()
 
-		// Initialize certificate cache for TLS interception if HTTPS is enabled
-		// This allows SOCKS5 to intercept HTTPS connections for domains in the takeover list
-		if httpsEnabled && s.certManager != nil && (certMode == "" || certMode == models.CertModeAuto) {
+		// Initialize certificate cache for TLS interception.
+		// In SOCKS5 mode, TLS interception is needed whenever there are domain
+		// takeover entries (the browser connects via HTTPS and we need to MITM).
+		// In HTTP mode, it requires httpsEnabled to be set explicitly.
+		needsTLS := httpsEnabled
+		if serverMode == models.ServerModeSOCKS5 && domainTakeover != nil && len(domainTakeover.Domains) > 0 {
+			needsTLS = true
+		}
+		if needsTLS && s.certManager != nil && (certMode == "" || certMode == models.CertModeAuto) {
 			// Load or generate CA certificate for signing domain certs
 			var caCert *x509.Certificate
 			var caKey *rsa.PrivateKey
