@@ -29,6 +29,8 @@ type ProxyHandler struct {
 	healthMutex     sync.RWMutex
 	expressionCache map[string]*goja.Program // Cache for compiled JS expressions
 	cacheMutex      sync.RWMutex             // Mutex for expression cache
+	healthStopChs   map[string]chan struct{}  // Per-endpoint channels to stop health check goroutines
+	healthStopMu    sync.Mutex               // Protects healthStopChs
 }
 
 // NewProxyHandler creates a new proxy handler
@@ -37,6 +39,7 @@ func NewProxyHandler(logger RequestLogger) *ProxyHandler {
 		logger:          logger,
 		healthStatus:    make(map[string]*models.HealthStatus),
 		expressionCache: make(map[string]*goja.Program),
+		healthStopChs:   make(map[string]chan struct{}),
 	}
 }
 
@@ -724,13 +727,27 @@ func (p *ProxyHandler) isWebSocketUpgrade(r *http.Request) bool {
 func (p *ProxyHandler) StartHealthChecks(endpoints []*models.Endpoint) {
 	for _, endpoint := range endpoints {
 		if endpoint.Type == models.EndpointTypeProxy && endpoint.ProxyConfig != nil && endpoint.ProxyConfig.HealthCheckEnabled {
-			go p.healthCheckLoop(endpoint)
+			stopCh := make(chan struct{})
+			p.healthStopMu.Lock()
+			p.healthStopChs[endpoint.ID] = stopCh
+			p.healthStopMu.Unlock()
+			go p.healthCheckLoop(endpoint, stopCh)
 		}
 	}
 }
 
+// StopHealthChecks stops all running proxy health check goroutines.
+func (p *ProxyHandler) StopHealthChecks() {
+	p.healthStopMu.Lock()
+	defer p.healthStopMu.Unlock()
+	for id, ch := range p.healthStopChs {
+		close(ch)
+		delete(p.healthStopChs, id)
+	}
+}
+
 // healthCheckLoop runs periodic health checks for an endpoint
-func (p *ProxyHandler) healthCheckLoop(endpoint *models.Endpoint) {
+func (p *ProxyHandler) healthCheckLoop(endpoint *models.Endpoint, stopCh <-chan struct{}) {
 	cfg := endpoint.ProxyConfig
 	interval := time.Duration(cfg.HealthCheckInterval) * time.Second
 	if interval == 0 {
@@ -740,17 +757,22 @@ func (p *ProxyHandler) healthCheckLoop(endpoint *models.Endpoint) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		healthy, errMsg := p.performHealthCheck(endpoint)
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			healthy, errMsg := p.performHealthCheck(endpoint)
 
-		p.healthMutex.Lock()
-		p.healthStatus[endpoint.ID] = &models.HealthStatus{
-			EndpointID:   endpoint.ID,
-			Healthy:      healthy,
-			LastCheck:    time.Now().Format(time.RFC3339),
-			ErrorMessage: errMsg,
+			p.healthMutex.Lock()
+			p.healthStatus[endpoint.ID] = &models.HealthStatus{
+				EndpointID:   endpoint.ID,
+				Healthy:      healthy,
+				LastCheck:    time.Now().Format(time.RFC3339),
+				ErrorMessage: errMsg,
+			}
+			p.healthMutex.Unlock()
 		}
-		p.healthMutex.Unlock()
 	}
 }
 

@@ -41,6 +41,8 @@ type ContainerHandler struct {
 	statsMutex           sync.RWMutex // Mutex for container stats map
 	stopStatusPoll       chan struct{} // Channel to signal status polling goroutine to stop
 	stopStatsPoll        chan struct{} // Channel to signal stats polling goroutine to stop
+	healthStopChs        map[string]chan struct{} // Per-endpoint channels to stop health check goroutines
+	healthStopMu         sync.Mutex              // Protects healthStopChs
 }
 
 // sanitizeContainerName converts endpoint name to valid container name
@@ -75,6 +77,7 @@ func NewContainerHandler(logger RequestLogger, eventSender EventSender, proxyHan
 			healthStatus:          make(map[string]*models.HealthStatus),
 			containerStatus:       make(map[string]*models.ContainerStatus),
 			containerStats:        make(map[string]*models.ContainerStats),
+			healthStopChs:         make(map[string]chan struct{}),
 		}
 	}
 
@@ -90,6 +93,7 @@ func NewContainerHandler(logger RequestLogger, eventSender EventSender, proxyHan
 		containerStats:  make(map[string]*models.ContainerStats),
 		stopStatusPoll:  make(chan struct{}),
 		stopStatsPoll:   make(chan struct{}),
+		healthStopChs:   make(map[string]chan struct{}),
 	}
 }
 
@@ -257,7 +261,15 @@ func (c *ContainerHandler) StartContainer(ctx context.Context, endpoint *models.
 
 	// Start health checks
 	if cfg.ProxyConfig.HealthCheckEnabled {
-		go c.healthCheckLoop(endpoint)
+		stopCh := make(chan struct{})
+		c.healthStopMu.Lock()
+		// Close any previous health check goroutine for this endpoint
+		if old, ok := c.healthStopChs[endpoint.ID]; ok {
+			close(old)
+		}
+		c.healthStopChs[endpoint.ID] = stopCh
+		c.healthStopMu.Unlock()
+		go c.healthCheckLoop(endpoint, stopCh)
 	}
 
 	return nil
@@ -265,6 +277,14 @@ func (c *ContainerHandler) StartContainer(ctx context.Context, endpoint *models.
 
 // StopContainer stops and removes a container
 func (c *ContainerHandler) StopContainer(ctx context.Context, endpoint *models.Endpoint) error {
+	// Stop health check goroutine for this endpoint (if any)
+	c.healthStopMu.Lock()
+	if ch, ok := c.healthStopChs[endpoint.ID]; ok {
+		close(ch)
+		delete(c.healthStopChs, endpoint.ID)
+	}
+	c.healthStopMu.Unlock()
+
 	if c.runtime == nil {
 		return nil
 	}
@@ -691,7 +711,7 @@ func (c *ContainerHandler) rewriteRedirectLocation(locationHeader, containerURL,
 }
 
 // healthCheckLoop runs periodic health checks for a container endpoint
-func (c *ContainerHandler) healthCheckLoop(endpoint *models.Endpoint) {
+func (c *ContainerHandler) healthCheckLoop(endpoint *models.Endpoint, stopCh <-chan struct{}) {
 	cfg := endpoint.ContainerConfig
 	interval := time.Duration(cfg.ProxyConfig.HealthCheckInterval) * time.Second
 	if interval == 0 {
@@ -701,17 +721,22 @@ func (c *ContainerHandler) healthCheckLoop(endpoint *models.Endpoint) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		healthy, errMsg := c.performHealthCheck(endpoint)
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			healthy, errMsg := c.performHealthCheck(endpoint)
 
-		c.healthMutex.Lock()
-		c.healthStatus[endpoint.ID] = &models.HealthStatus{
-			EndpointID:   endpoint.ID,
-			Healthy:      healthy,
-			LastCheck:    time.Now().Format(time.RFC3339),
-			ErrorMessage: errMsg,
+			c.healthMutex.Lock()
+			c.healthStatus[endpoint.ID] = &models.HealthStatus{
+				EndpointID:   endpoint.ID,
+				Healthy:      healthy,
+				LastCheck:    time.Now().Format(time.RFC3339),
+				ErrorMessage: errMsg,
+			}
+			c.healthMutex.Unlock()
 		}
-		c.healthMutex.Unlock()
 	}
 }
 

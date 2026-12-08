@@ -273,7 +273,7 @@ func (h *DevServerHandler) StopDevServer(endpoint *models.Endpoint) error {
 	return nil
 }
 
-// StopAll stops all running dev server processes. Called during shutdown.
+// StopAll stops all running dev server processes in parallel. Called during shutdown.
 func (h *DevServerHandler) StopAll() {
 	h.mu.RLock()
 	ids := make([]string, 0, len(h.processes))
@@ -282,8 +282,30 @@ func (h *DevServerHandler) StopAll() {
 	}
 	h.mu.RUnlock()
 
+	if len(ids) == 0 {
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(len(ids))
 	for _, id := range ids {
-		h.stopProcess(id)
+		go func(endpointID string) {
+			defer wg.Done()
+			h.stopProcess(endpointID)
+		}(id)
+	}
+
+	// Wait with an overall timeout so shutdown isn't held hostage by a stuck process.
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		log.Printf("[DevServer] All %d dev servers stopped", len(ids))
+	case <-time.After(15 * time.Second):
+		log.Printf("[DevServer] Timed out stopping %d dev servers after 15s", len(ids))
 	}
 }
 

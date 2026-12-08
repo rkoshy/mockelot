@@ -533,6 +533,7 @@ func (s *HTTPServer) StartContainers() error {
 
 // StartDevServers starts all enabled dev server endpoints.
 // Should be called by the frontend after it's ready to receive progress events.
+// Uses the server's startup context so that Stop() can cancel in-progress starts.
 func (s *HTTPServer) StartDevServers() error {
 	if s.devServerHandler == nil {
 		return nil
@@ -550,8 +551,11 @@ func (s *HTTPServer) StartDevServers() error {
 			}
 			ep := endpoint // capture
 			go func() {
-				ctx := context.Background()
-				if err := s.devServerHandler.StartDevServer(ctx, ep); err != nil {
+				if err := s.devServerHandler.StartDevServer(s.startupCtx, ep); err != nil {
+					if s.startupCtx.Err() != nil {
+						log.Printf("[DevServer] Startup cancelled for %s", ep.Name)
+						return
+					}
 					log.Printf("[DevServer] Failed to start %s: %v", ep.Name, err)
 				}
 			}()
@@ -563,6 +567,17 @@ func (s *HTTPServer) StartDevServers() error {
 // Stop stops both HTTP and HTTPS servers
 func (s *HTTPServer) Stop() error {
 	var httpErr, httpsErr error
+
+	// Cancel any in-progress startup (container pulls, dev server installs, etc.)
+	// so those goroutines bail out before we tear down the children they'd create.
+	if s.startupCancel != nil {
+		s.startupCancel()
+	}
+
+	// Stop proxy health checks
+	if s.proxyHandler != nil {
+		s.proxyHandler.StopHealthChecks()
+	}
 
 	// Stop SOCKS5 server if running
 	if s.socks5Server != nil {
