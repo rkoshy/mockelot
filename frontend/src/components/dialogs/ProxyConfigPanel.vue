@@ -25,6 +25,7 @@ const emit = defineEmits<{
 const backendURL = ref(props.config.backend_url || '')
 const timeoutSeconds = ref(props.config.timeout_seconds || 30)
 const statusPassthrough = ref(props.config.status_passthrough !== undefined ? props.config.status_passthrough : true)
+const requestBodyTransform = ref(props.config.request_body_transform || '')
 const bodyTransform = ref(props.config.body_transform || '')
 const healthCheckEnabled = ref(props.config.health_check_enabled || false)
 const healthCheckInterval = ref(props.config.health_check_interval || 30)
@@ -48,6 +49,7 @@ const updatedConfig = computed((): models.ProxyConfig => new models.ProxyConfig(
   backend_url: backendURL.value,
   timeout_seconds: timeoutSeconds.value,
   status_passthrough: statusPassthrough.value,
+  request_body_transform: requestBodyTransform.value,
   body_transform: bodyTransform.value,
   health_check_enabled: healthCheckEnabled.value,
   health_check_interval: healthCheckInterval.value,
@@ -94,6 +96,8 @@ async function testConnection() {
 
 // CodeMirror extensions and fullscreen state
 const cmExtensions = [javascript(), oneDark]
+
+// --- Response body transformer ---
 const isBodyFullscreen = ref(false)
 const cmView = ref<EditorView | null>(null)
 
@@ -117,13 +121,47 @@ function toggleBodyFullscreen() {
 }
 
 watch(isBodyFullscreen, (fs) => {
-  document.body.style.overflow = fs ? 'hidden' : ''
+  if (!isRequestBodyFullscreen.value) {
+    document.body.style.overflow = fs ? 'hidden' : ''
+  }
+})
+
+// --- Request body transformer ---
+const isRequestBodyFullscreen = ref(false)
+const cmRequestView = ref<EditorView | null>(null)
+
+function handleRequestCmReady(payload: { view: EditorView }) {
+  cmRequestView.value = payload.view
+}
+
+function formatRequestBodyTransform() {
+  const view = cmRequestView.value
+  if (!view) return
+  const len = view.state.doc.length
+  view.dispatch({ selection: { anchor: 0, head: len } })
+  indentSelection(view)
+  view.dispatch({ selection: { anchor: view.state.selection.main.head } })
+}
+
+function toggleRequestBodyFullscreen() {
+  isRequestBodyFullscreen.value = !isRequestBodyFullscreen.value
+}
+
+watch(isRequestBodyFullscreen, (fs) => {
+  if (!isBodyFullscreen.value) {
+    document.body.style.overflow = fs ? 'hidden' : ''
+  }
 })
 
 function onBodyEditorKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && isBodyFullscreen.value) {
-    e.stopImmediatePropagation()
-    isBodyFullscreen.value = false
+  if (e.key === 'Escape') {
+    if (isBodyFullscreen.value) {
+      e.stopImmediatePropagation()
+      isBodyFullscreen.value = false
+    } else if (isRequestBodyFullscreen.value) {
+      e.stopImmediatePropagation()
+      isRequestBodyFullscreen.value = false
+    }
   }
 }
 
@@ -374,11 +412,50 @@ async function resetToDefaults() {
         </div>
       </div>
 
-      <!-- Body Transformation -->
+      <!-- Request Body Transformer -->
       <div class="border-t border-gray-700 pt-6">
         <div class="flex items-center justify-between mb-2">
           <label class="text-sm font-medium text-gray-300">
-            Body Transformation (JavaScript)
+            Request Body Transformer (JavaScript)
+          </label>
+          <div class="flex gap-1">
+            <button
+              @click="formatRequestBodyTransform"
+              class="px-2 py-1 bg-gray-600 hover:bg-gray-500 rounded text-xs text-gray-300 transition-colors"
+              title="Re-indent code"
+            >Format</button>
+            <button
+              @click="toggleRequestBodyFullscreen"
+              class="px-2 py-1 bg-gray-600 hover:bg-gray-500 rounded text-xs text-gray-300 transition-colors flex items-center gap-1"
+              title="Fullscreen editor"
+            >
+              <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+              </svg>
+              Fullscreen
+            </button>
+          </div>
+        </div>
+        <div class="border border-gray-600 rounded overflow-hidden">
+          <Codemirror
+            v-model="requestBodyTransform"
+            :extensions="cmExtensions"
+            @change="emitUpdate"
+            @ready="handleRequestCmReady"
+            placeholder="// Optional: Transform request body before sending to backend&#10;// Available: body (string), contentType (string), method (string), path (string)&#10;&#10;const data = JSON.parse(body);&#10;data.injectedField = 'value';&#10;JSON.stringify(data)"
+            :style="{ height: '200px' }"
+          />
+        </div>
+        <p class="mt-1 text-xs text-gray-400">
+          Optional JavaScript to transform the request body before forwarding to the backend. Return the modified body as a string.
+        </p>
+      </div>
+
+      <!-- Response Body Transformer -->
+      <div class="border-t border-gray-700 pt-6">
+        <div class="flex items-center justify-between mb-2">
+          <label class="text-sm font-medium text-gray-300">
+            Response Body Transformer (JavaScript)
           </label>
           <div class="flex gap-1">
             <button
@@ -413,12 +490,42 @@ async function resetToDefaults() {
         </p>
       </div>
 
-      <!-- Fullscreen editor overlay -->
+      <!-- Request body fullscreen editor overlay -->
+      <Teleport to="body">
+        <Transition name="fs-editor">
+          <div v-if="isRequestBodyFullscreen" class="fixed inset-0 z-50 bg-gray-900 flex flex-col">
+            <div class="flex items-center justify-between px-4 py-2 bg-gray-800 border-b border-gray-700 flex-shrink-0">
+              <span class="text-sm text-white font-medium">Request Body Transformer (JavaScript)</span>
+              <div class="flex gap-2">
+                <button
+                  @click="formatRequestBodyTransform"
+                  class="px-3 py-1 bg-gray-600 hover:bg-gray-500 rounded text-xs text-gray-300 transition-colors"
+                >Format</button>
+                <button
+                  @click="toggleRequestBodyFullscreen"
+                  class="px-3 py-1 bg-blue-600 hover:bg-blue-700 rounded text-xs text-white transition-colors"
+                >Close Fullscreen</button>
+              </div>
+            </div>
+            <div class="flex-1">
+              <Codemirror
+                v-model="requestBodyTransform"
+                :extensions="cmExtensions"
+                @change="emitUpdate"
+                @ready="handleRequestCmReady"
+                :style="{ height: '100%' }"
+              />
+            </div>
+          </div>
+        </Transition>
+      </Teleport>
+
+      <!-- Response body fullscreen editor overlay -->
       <Teleport to="body">
         <Transition name="fs-editor">
           <div v-if="isBodyFullscreen" class="fixed inset-0 z-50 bg-gray-900 flex flex-col">
             <div class="flex items-center justify-between px-4 py-2 bg-gray-800 border-b border-gray-700 flex-shrink-0">
-              <span class="text-sm text-white font-medium">Body Transformation (JavaScript)</span>
+              <span class="text-sm text-white font-medium">Response Body Transformer (JavaScript)</span>
               <div class="flex gap-2">
                 <button
                   @click="formatBodyTransform"

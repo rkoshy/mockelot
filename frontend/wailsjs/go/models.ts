@@ -534,6 +534,7 @@ export namespace models {
 	    outbound_headers?: HeaderManipulation[];
 	    status_passthrough: boolean;
 	    status_translation?: StatusTranslation[];
+	    request_body_transform?: string;
 	    body_transform?: string;
 	    health_check_enabled: boolean;
 	    health_check_interval: number;
@@ -553,6 +554,7 @@ export namespace models {
 	        this.outbound_headers = this.convertValues(source["outbound_headers"], HeaderManipulation);
 	        this.status_passthrough = source["status_passthrough"];
 	        this.status_translation = this.convertValues(source["status_translation"], StatusTranslation);
+	        this.request_body_transform = source["request_body_transform"];
 	        this.body_transform = source["body_transform"];
 	        this.health_check_enabled = source["health_check_enabled"];
 	        this.health_check_interval = source["health_check_interval"];

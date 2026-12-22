@@ -342,7 +342,8 @@ type ProxyConfig struct {
 	StatusTranslation []StatusTranslation `json:"status_translation,omitempty" yaml:"status_translation,omitempty"`
 
 	// Body transformation
-	BodyTransform string `json:"body_transform,omitempty" yaml:"body_transform,omitempty"` // JS script
+	RequestBodyTransform string `json:"request_body_transform,omitempty" yaml:"request_body_transform,omitempty"` // JS script applied to request body before forwarding
+	BodyTransform        string `json:"body_transform,omitempty" yaml:"body_transform,omitempty"`                 // JS script applied to response body
 
 	// Health check
 	HealthCheckEnabled  bool   `json:"health_check_enabled" yaml:"health_check_enabled"`

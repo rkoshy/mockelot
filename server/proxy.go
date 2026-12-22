@@ -80,6 +80,16 @@ func (p *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, endpoin
 			mockelotError(w, r, fmt.Sprintf("Failed to read request body: %v", err), http.StatusInternalServerError)
 			return
 		}
+
+		// Apply request body transformation before forwarding to backend
+		if cfg.RequestBodyTransform != "" {
+			bodyBytes, err = p.transformRequestBody(bodyBytes, r.Header.Get("Content-Type"), r.Method, r.URL.Path, cfg.RequestBodyTransform)
+			if err != nil {
+				mockelotError(w, r, fmt.Sprintf("Request body transformation failed: %v", err), http.StatusInternalServerError)
+				return
+			}
+		}
+
 		requestBody = string(bodyBytes)
 		bodyReader = bytes.NewReader(bodyBytes)
 	}
@@ -429,6 +439,40 @@ func (p *ProxyHandler) transformBody(bodyBytes []byte, contentType string, scrip
 	bodyStr := string(bodyBytes)
 	vm.Set("body", bodyStr)
 	vm.Set("contentType", contentType)
+
+	// Execute transformation script
+	result, err := vm.RunString(script)
+	if err != nil {
+		return nil, err
+	}
+
+	return []byte(result.String()), nil
+}
+
+// transformRequestBody applies JavaScript transformation to the request body before forwarding to the backend.
+// Available script variables: body (string), contentType (string), method (string), path (string).
+// The script's last expression value is used as the transformed body.
+func (p *ProxyHandler) transformRequestBody(bodyBytes []byte, contentType, method, path, script string) ([]byte, error) {
+	vm := goja.New()
+
+	// Provide marshalling utilities
+	vm.Set("JSON", map[string]interface{}{
+		"parse": func(s string) (interface{}, error) {
+			var result interface{}
+			err := json.Unmarshal([]byte(s), &result)
+			return result, err
+		},
+		"stringify": func(v interface{}) (string, error) {
+			bytes, err := json.Marshal(v)
+			return string(bytes), err
+		},
+	})
+
+	// Set request context variables
+	vm.Set("body", string(bodyBytes))
+	vm.Set("contentType", contentType)
+	vm.Set("method", method)
+	vm.Set("path", path)
 
 	// Execute transformation script
 	result, err := vm.RunString(script)
