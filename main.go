@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"mockelot/config"
@@ -147,6 +148,7 @@ func main() {
 		Height: 900,
 		MinWidth: 1200,
 		MinHeight: 700,
+		Menu:   menu.NewMenuFromItems(menu.EditMenu()),
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
