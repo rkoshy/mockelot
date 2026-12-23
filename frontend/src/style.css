@@ -34,6 +34,13 @@ body {
     scrollbar-color: #374151 transparent;
 }
 
+/* Make CodeMirror editors fill their container height instead of growing
+   line-by-line. The vue-codemirror wrapper receives a fixed height via
+   :style but the inner .cm-editor defaults to height:auto. */
+.cm-editor {
+    height: 100%;
+}
+
 /* Dark theme for select dropdowns */
 select option {
     background-color: #1f2937; /* gray-800 */
